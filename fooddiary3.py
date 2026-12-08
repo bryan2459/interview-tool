@@ -11,6 +11,10 @@ import os
 # ==================================================
 DB_NAME = "health.db"
 
+# Ensure database file exists in correct location
+if not os.path.exists(DB_NAME):
+    open(DB_NAME, 'a').close()  # Create empty file if it doesn't exist
+
 def get_conn():
     return sqlite3.connect(DB_NAME, check_same_thread=False)
 
@@ -77,13 +81,15 @@ st.markdown("<div class='title'>🍽 Food Diary</div>", unsafe_allow_html=True)
 # ==================================================
 # BUTTON TO RUN CALORIES COUNTER
 # ==================================================
-if st.button("🚀 Run Calories Counter App"):
-    try:
-        cmd = [sys.executable, "-m", "streamlit", "run", "caloriesCount.py"]
-        subprocess.Popen(cmd, cwd=os.getcwd())
-        st.success("Calories Count app launched!")
-    except Exception as e:
-        st.error(f"Failed to launch app: {e}")
+# Note: Subprocess launching other Streamlit apps may not work on Streamlit Cloud
+# This feature is disabled for cloud deployment
+# if st.button("🚀 Run Calories Counter App"):
+#     try:
+#         cmd = [sys.executable, "-m", "streamlit", "run", "caloriesCount.py"]
+#         subprocess.Popen(cmd, cwd=os.getcwd())
+#         st.success("Calories Count app launched!")
+#     except Exception as e:
+#         st.error(f"Failed to launch app: {e}")
 
 # ==================================================
 # DATABASE CONNECTION
