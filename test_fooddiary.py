@@ -1,7 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import fooddiary_db as db
+import requests
 from streamlit.testing.v1 import AppTest
 
 
@@ -35,6 +37,132 @@ def test_queries_scope_reads_updates_and_deletes_to_user(monkeypatch):
     sql, params = conn.execute.call_args.args
     assert "WHERE id = %s AND user_id = %s" in sql
     assert params == (42, 7)
+
+
+def test_calculate_calories_populates_and_saves_editable_estimate(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(db, "init_db", lambda url: None)
+    monkeypatch.setattr(db, "get_entries", lambda url, user_id: [])
+    add = MagicMock()
+    monkeypatch.setattr(db, "add_entry", add)
+    response = MagicMock()
+    response.json.return_value = {
+        "choices": [{"message": {"content": "A glass of Milo has about 230 kcal."}}],
+    }
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+
+    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
+    app.session_state.fooddiary_user = (7, "alice")
+    app.run()
+    app.text_input[0].set_value("a glass of Milo")
+    app.selectbox[1].select("Lunch")
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+
+    assert not app.exception
+    assert app.number_input[0].value == 230
+    assert app.text_input[0].value == "a glass of Milo"
+    assert app.selectbox[1].value == "Lunch"
+    assert post.call_args.kwargs["json"]["model"] == "nvidia/nemotron-3.5-lightning:free"
+    assert post.call_args.kwargs["json"]["reasoning"] == {"effort": "none"}
+    assert post.call_args.kwargs["json"]["messages"][1]["content"] == "a glass of Milo"
+
+    app.number_input[0].set_value(240)
+    next(button for button in app.button if button.label == "➕ Add").click().run()
+    assert add.call_args.args[3:] == ("Lunch", "a glass of Milo", 240)
+    assert app.text_input[0].value == ""
+    assert app.number_input[0].value == 0
+
+
+def test_calculate_calories_preserves_value_on_error(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(db, "init_db", lambda url: None)
+    monkeypatch.setattr(db, "get_entries", lambda url, user_id: [])
+    post = MagicMock()
+    monkeypatch.setattr(requests, "post", post)
+
+    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
+    app.session_state.fooddiary_user = (7, "alice")
+    app.run()
+    app.number_input[0].set_value(99)
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+    assert "Enter a food" in app.warning[0].value
+    assert app.number_input[0].value == 99
+    post.assert_not_called()
+
+    app.text_input[0].set_value("apple")
+    post.return_value.json.return_value = {"choices": [{"message": {"content": "unknown"}}]}
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+    assert "Could not estimate" in app.warning[0].value
+    assert app.number_input[0].value == 99
+
+    post.return_value.json.return_value = {"choices": [{"message": {"content": "100–200 kcal"}}]}
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+    assert "Could not estimate" in app.warning[0].value
+    assert app.number_input[0].value == 99
+
+    post.side_effect = requests.Timeout("timeout")
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+    assert "Could not calculate" in app.warning[0].value
+    assert app.number_input[0].value == 99
+    assert not app.exception
+
+
+def test_calculate_calories_for_existing_record(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(db, "init_db", lambda url: None)
+    monkeypatch.setattr(
+        db, "get_entries",
+        lambda url, user_id: [(12, datetime(2026, 1, 1, 12), "Lunch", "Apple", 80)],
+    )
+    update = MagicMock(return_value=True)
+    monkeypatch.setattr(db, "update_entry", update)
+    response = MagicMock()
+    response.json.return_value = {"choices": [{"message": {"content": "120"}}]}
+    monkeypatch.setattr(requests, "post", MagicMock(return_value=response))
+
+    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
+    app.session_state.fooddiary_user = (7, "alice")
+    app.run()
+    app.selectbox[0].select_index(1).run()
+    assert app.text_input[0].value == "Apple"
+    assert app.number_input[0].value == 80
+    app.text_input[0].set_value("2 apples")
+    next(button for button in app.button if button.label == "Calculate Calories").click().run()
+    assert app.number_input[0].value == 120
+    update.assert_not_called()
+    next(button for button in app.button if button.label == "✏️ Update").click().run()
+    assert update.call_args.args[2] == 12
+    assert update.call_args.args[-2:] == ("2 apples", 120)
+    assert not app.exception
+
+
+def test_daily_calorie_summary_uses_one_total_column_per_date(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "test")
+    monkeypatch.setattr(db, "init_db", lambda url: None)
+    today = datetime.now(ZoneInfo("Australia/Sydney")).date()
+    yesterday = today - timedelta(days=1)
+    monkeypatch.setattr(
+        db,
+        "get_entries",
+        lambda url, user_id: [
+            (1, datetime.combine(today, datetime.min.time()), "Breakfast", "Toast", 180),
+            (2, datetime.combine(today, datetime.min.time()), "Lunch", "Salad", 320),
+            (3, datetime.combine(yesterday, datetime.min.time()), "Dinner", "Rice", 450),
+        ],
+    )
+
+    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
+    app.session_state.fooddiary_user = (7, "alice")
+    app.run()
+
+    assert not app.exception
+    summary = app.dataframe[1].value
+    assert list(summary.columns) == [yesterday.isoformat(), today.isoformat()]
+    assert summary.loc["Calories"].tolist() == [450, 500]
 
 
 def test_app_account_and_entry_flow(monkeypatch):
@@ -101,6 +229,7 @@ def test_app_account_and_entry_flow(monkeypatch):
     assert entries[0][1] == users["alice"][0]
     assert entries[0][4:] == ("Apple", 50)
     assert len(app.dataframe[0].value) == 1
+    assert app.dataframe[1].value.iloc[0, 0] == 50
 
     next(button for button in app.button if button.label == "Log out").click().run()
     assert "fooddiary_user" not in app.session_state
@@ -112,6 +241,7 @@ def test_app_account_and_entry_flow(monkeypatch):
     app.text_input[1].set_value("password456")
     next(button for button in app.button if button.label == "Log in").click().run()
     assert app.dataframe[0].value.empty
+    assert app.dataframe[1].value.iloc[0, 0] == 0
     next(button for button in app.button if button.label == "Log out").click().run()
 
     app.text_input[0].set_value("alice")
@@ -126,5 +256,6 @@ def test_app_account_and_entry_flow(monkeypatch):
     app.selectbox[0].select_index(1).run()
     next(button for button in app.button if button.label == "❌ Delete").click().run()
     assert not entries
+    assert app.dataframe[1].value.iloc[0, 0] == 0
     next(button for button in app.button if button.label == "Log out").click().run()
     assert "fooddiary_user" not in app.session_state

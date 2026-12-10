@@ -1,11 +1,13 @@
 import logging
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import psycopg
+import requests
 import streamlit as st
 from dotenv import load_dotenv
 from streamlit.errors import StreamlitSecretNotFoundError
@@ -50,6 +52,82 @@ if not database_url:
 if not database_url:
     st.error("Set DATABASE_URL in Streamlit secrets or the environment. See the README.")
     st.stop()
+
+
+def calculate_calories():
+    food = st.session_state.food_form_food.strip()
+    if not food:
+        st.session_state.calorie_message = "Enter a food and portion before calculating calories."
+        return
+
+    api_key = os.environ.get("OPENROUTER_API_KEY")
+    if not api_key:
+        try:
+            api_key = st.secrets.get("OPENROUTER_API_KEY")
+        except StreamlitSecretNotFoundError:
+            api_key = None
+    if not api_key:
+        st.session_state.calorie_message = "Set OPENROUTER_API_KEY to calculate calories. See the README."
+        return
+
+    try:
+        response = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": "nvidia/nemotron-3.5-lightning:free",
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Estimate total food calories in kcal for the described portion. "
+                            "If no portion is specified, assume a typical serving. "
+                            "Reply with only a non-negative whole number, or 'unknown' "
+                            "if the input is not food or cannot be estimated."
+                        ),
+                    },
+                    {"role": "user", "content": food},
+                ],
+                "temperature": 0,
+                "max_tokens": 256,
+                "reasoning": {"effort": "none"},
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        text = response.json()["choices"][0]["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("Invalid calorie estimate")
+        text = text.strip()
+        if text.isascii() and text.isdigit():
+            value = int(text)
+        else:
+            calorie_range = re.search(
+                r"\b\d+\s*(?:-|–|—|to)\s*\d+\s*(?:kcal|kilocalories|calories)\b",
+                text,
+                re.IGNORECASE,
+            )
+            estimates = re.findall(
+                r"(?<![\d.])(\d{1,7})\s*(?:kcal|kilocalories|calories)\b",
+                text,
+                re.IGNORECASE,
+            )
+            if calorie_range or len(estimates) != 1:
+                raise ValueError("Invalid calorie estimate")
+            value = int(estimates[0])
+        if value > 1000000:
+            raise ValueError("Calorie estimate is out of range")
+    except requests.RequestException:
+        logging.exception("Calorie estimate request failed")
+        st.session_state.calorie_message = "Could not calculate calories. Check the API key and try again."
+        return
+    except (ValueError, KeyError, IndexError, TypeError):
+        logging.warning("Calorie estimator returned an invalid response")
+        st.session_state.calorie_message = "Could not estimate calories for this food. Try adding a portion."
+        return
+
+    st.session_state.food_form_calories = value
+    st.session_state.calorie_message = None
 
 
 def main():
@@ -106,6 +184,21 @@ def main():
     st.subheader("📋 Existing Records")
     st.dataframe(df, use_container_width=True)
 
+    daily_totals = (
+        df.assign(entry_date=pd.to_datetime(df["entry_datetime"]).dt.date)
+        .groupby("entry_date")["calories"]
+        .sum()
+    )
+    daily_totals.loc[sydney_now.date()] = daily_totals.get(sydney_now.date(), 0)
+    daily_totals = daily_totals.sort_index()
+    daily_summary = pd.DataFrame(
+        [daily_totals.to_numpy()],
+        index=["Calories"],
+        columns=[entry_date.isoformat() for entry_date in daily_totals.index],
+    )
+    st.subheader("📅 Calories by day")
+    st.dataframe(daily_summary, use_container_width=True)
+
     st.subheader("🔍 Find record to Edit or Delete")
     options = ["New"] + [
         f"{row.id} | {row.entry_datetime.strftime('%Y-%m-%d %H:%M')} | {row.food} ({row.calories} kcal)"
@@ -113,6 +206,13 @@ def main():
     ]
     choice = st.selectbox("Select a record", options)
     selected = None if choice == "New" else df[df["id"] == int(choice.split("|")[0])].iloc[0]
+
+    form_selection = (user_id, None if selected is None else int(selected["id"]))
+    if st.session_state.get("food_form_selection") != form_selection:
+        st.session_state.food_form_selection = form_selection
+        st.session_state.food_form_food = selected["food"] if selected is not None else ""
+        st.session_state.food_form_calories = int(selected["calories"]) if selected is not None else 0
+        st.session_state.calorie_message = None
 
     with st.form("food_form"):
         entry_date = st.date_input(
@@ -125,25 +225,33 @@ def main():
         )
         meals = ["Breakfast", "Lunch", "Dinner", "Snack"]
         meal = st.selectbox("Meal", meals, index=meals.index(selected["meal"]) if selected is not None else 0)
-        food = st.text_input("Food", value=selected["food"] if selected is not None else "")
-        calories = st.number_input("Calories", value=int(selected["calories"]) if selected is not None else 0, min_value=0)
+        food = st.text_input("Food", key="food_form_food")
+        st.form_submit_button("Calculate Calories", on_click=calculate_calories)
+        calories = st.number_input("Calories", min_value=0, key="food_form_calories")
+        st.caption("AI estimates are approximate. Include a portion size and check the result.")
         add_btn = st.form_submit_button("➕ Add")
         update_btn = st.form_submit_button("✏️ Update")
         delete_btn = st.form_submit_button("❌ Delete")
 
+    if st.session_state.get("calorie_message"):
+        st.warning(st.session_state.calorie_message)
+
     entry_datetime = datetime.combine(entry_date, entry_time)
     if add_btn and selected is None:
         db.add_entry(database_url, user_id, entry_datetime, meal, food, calories)
+        st.session_state.food_form_selection = None
         st.rerun()
     if update_btn and selected is not None:
         if not db.update_entry(database_url, user_id, int(selected["id"]), entry_datetime, meal, food, calories):
             st.error("Record no longer exists.")
         else:
+            st.session_state.food_form_selection = None
             st.rerun()
     if delete_btn and selected is not None:
         if not db.delete_entry(database_url, user_id, int(selected["id"])):
             st.error("Record no longer exists.")
         else:
+            st.session_state.food_form_selection = None
             st.rerun()
 
 
