@@ -1,60 +1,47 @@
-# Food Diary App 🍽
+# Food Diary App
 
-A Streamlit-based food diary application for tracking meals and calorie intake.
+The `fooddiaryweb.py` Streamlit app stores each user's food entries in a
+separate PostgreSQL database, such as a free [Neon](https://neon.com/) project.
+Users can create an account, log in, and add, edit or delete their own entries.
+Passwords are stored as salted PBKDF2 hashes, not plaintext.
 
-## Features
-- 📋 Add, edit, and delete food entries
-- 📅 Track meals by date and time
-- 🔢 Monitor calorie intake
-- 💾 Persistent SQLite database
-- 🎨 Beautiful Streamlit UI
+## Setup
 
-## Installation
+1. Create a Neon project on the free plan and copy its PostgreSQL connection
+   string from the Neon dashboard. Keep the SSL settings in that string.
+2. Install the dependencies:
+   ```bash
+   pip install -r requirements_clean.txt
+   ```
+3. Configure `DATABASE_URL` with the connection string. The Neon CLI stores
+   local connection strings in the gitignored `.env.local` file, which the app
+   loads automatically. Alternatively, for local Streamlit use, put it in
+   `.streamlit/secrets.toml` (also gitignored):
+   ```toml
+   DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require"
+   ```
+   An environment variable takes precedence over `.env.local`, which takes
+   precedence over Streamlit secrets. Never commit the URL.
+4. Run:
+   ```bash
+   streamlit run fooddiaryweb.py
+   ```
+   For Streamlit Community Cloud, select `fooddiaryweb.py` as the entry point
+   and add the same `DATABASE_URL` setting in the app's secrets settings.
+5. Create an account and log in. The app creates its PostgreSQL tables on first
+   use. The connection must have permission to create tables.
 
-1. Clone the repository:
-```bash
-git clone https://github.com/bryan2459/interview-tool.git
-cd interview-tool
-```
+## Persistence and security
 
-2. Install dependencies:
-```bash
-pip install -r requirements_clean.txt
-```
-
-## Running Locally
-
-```bash
-streamlit run fooddiary3.py
-```
-
-The app will open at `http://localhost:8501`
-
-## Deployment
-
-This app is deployed on Streamlit Cloud at: [Your Streamlit App URL]
-
-## Requirements
-- Python 3.8+
-- Streamlit 1.52.2
-- Pandas 2.3.3
-- SQLite3 (built-in)
-
-## Usage
-
-1. **View Records**: See all food entries in the table
-2. **Add New Entry**: Select "New" and fill in the form
-3. **Edit Entry**: Select an existing entry and click "Update"
-4. **Delete Entry**: Select an entry and click "Delete"
-
-## Database
-
-The app uses a SQLite database (`health.db`) to store food entries with the following fields:
-- `id`: Unique identifier
-- `entry_datetime`: Date and time of entry
-- `meal`: Meal type (Breakfast, Lunch, Dinner, Snack)
-- `food`: Food name/description
-- `calories`: Calorie count
-
-## Author
-Created by bryan2459
+- The hosted database is independent of the app's filesystem. This version
+  starts with an empty database; old local records are not imported.
+  Other scripts in this repository may still use SQLite.
+- Free hosting is not a guarantee against deletion or data loss. Make regular,
+  independent PostgreSQL backups (for example with `pg_dump`) and test
+  restores. Neon free-plan quotas can temporarily suspend access; check the
+  [current limits](https://neon.com/faqs/free-plan-limits-and-quotas).
+- Manual deletion remains available and deletes the selected record.
+- Logins are held in the Streamlit session and may require signing in again
+  after a reload or disconnect. There is no password recovery or login rate
+  limiting; do not expose this app publicly without additional authentication
+  and abuse protection. Database administrators can access all records.

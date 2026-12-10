@@ -50,3 +50,6 @@ Thumbs.db
 # Local database (optional - keep in repo for Streamlit Cloud)
 # health.db
 # food.db
+.neon
+node_modules/
+.env.local
