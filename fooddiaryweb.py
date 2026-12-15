@@ -266,12 +266,11 @@ def main():
     if keep_current_week_btn:
         week_start = datetime.combine(week_start_date, datetime.min.time())
         next_week_start = week_start + timedelta(days=7)
-        deleted_count = db.delete_entries_outside_week(
-            database_url,
-            user_id,
-            week_start,
-            next_week_start,
-        )
+        deleted_count = 0
+        for entry_id, entry_datetime, *_ in rows:
+            if entry_datetime < week_start or entry_datetime >= next_week_start:
+                if db.delete_entry(database_url, user_id, entry_id):
+                    deleted_count += 1
         st.session_state.food_form_selection = None
         st.session_state.keep_week_deleted_count = deleted_count
         st.rerun()

@@ -98,13 +98,3 @@ def delete_entry(database_url, user_id, entry_id):
             (entry_id, user_id),
         )
         return result.rowcount == 1
-
-
-def delete_entries_outside_week(database_url, user_id, week_start, next_week_start):
-    with psycopg.connect(database_url) as conn:
-        result = conn.execute(
-            "DELETE FROM food_diary_entries "
-            "WHERE user_id = %s AND (entry_datetime < %s OR entry_datetime >= %s)",
-            (user_id, week_start, next_week_start),
-        )
-        return result.rowcount

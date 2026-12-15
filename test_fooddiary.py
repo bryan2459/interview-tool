@@ -38,14 +38,6 @@ def test_queries_scope_reads_updates_and_deletes_to_user(monkeypatch):
     assert "WHERE id = %s AND user_id = %s" in sql
     assert params == (42, 7)
 
-    conn.execute.return_value.rowcount = 3
-    week_start = datetime(2026, 12, 14)
-    next_week_start = week_start + timedelta(days=7)
-    assert db.delete_entries_outside_week("test", 7, week_start, next_week_start) == 3
-    sql, params = conn.execute.call_args.args
-    assert "WHERE user_id = %s AND (entry_datetime < %s OR entry_datetime >= %s)" in sql
-    assert params == (7, week_start, next_week_start)
-
 
 def test_calculate_calories_populates_and_saves_editable_estimate(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "test")
@@ -176,32 +168,38 @@ def test_daily_calorie_summary_uses_one_total_column_per_date(monkeypatch):
 def test_keep_current_week_deletes_only_outside_current_sydney_week(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "test")
     monkeypatch.setattr(db, "init_db", lambda url: None)
-    monkeypatch.setattr(db, "get_entries", lambda url, user_id: [])
-    delete_outside_week = MagicMock(return_value=4)
-    monkeypatch.setattr(db, "delete_entries_outside_week", delete_outside_week)
-
-    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
-    app.session_state.fooddiary_user = (7, "alice")
-    app.run()
-
     now = datetime.now(ZoneInfo("Australia/Sydney"))
     week_start = datetime.combine(
         now.date() - timedelta(days=now.weekday()),
         datetime.min.time(),
     )
+    next_week_start = week_start + timedelta(days=7)
+    rows = [
+        (1, week_start - timedelta(seconds=1), "Lunch", "Earlier", 100),
+        (2, week_start, "Lunch", "Monday", 200),
+        (3, next_week_start - timedelta(seconds=1), "Dinner", "Sunday", 300),
+        (4, next_week_start, "Dinner", "Next Monday", 400),
+    ]
+    monkeypatch.setattr(db, "get_entries", lambda url, user_id: rows)
+    monkeypatch.delattr(db, "delete_entries_outside_week", raising=False)
+    delete_entry = MagicMock(return_value=True)
+    monkeypatch.setattr(db, "delete_entry", delete_entry)
+
+    app = AppTest.from_file("fooddiaryweb.py", default_timeout=10)
+    app.session_state.fooddiary_user = (7, "alice")
+    app.run()
+
     button = next(button for button in app.button if button.label == "Keep Current Week")
     assert button.proto.help == (
         f"Current week: {week_start.date().isoformat()} to "
         f"{(week_start.date() + timedelta(days=6)).isoformat()} (Sydney time)."
     )
     button.click().run()
-    assert delete_outside_week.call_args.args == (
-        "test",
-        7,
-        week_start,
-        week_start + timedelta(days=7),
-    )
-    assert "Deleted 4 records outside this week." in app.success[0].value
+    assert [call.args for call in delete_entry.call_args_list] == [
+        ("test", 7, 1),
+        ("test", 7, 4),
+    ]
+    assert "Deleted 2 records outside this week." in app.success[0].value
     assert not app.exception
 
 
