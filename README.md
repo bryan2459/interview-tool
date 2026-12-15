@@ -62,6 +62,8 @@ Without an API key, calories can still be entered manually.
   restores. Neon free-plan quotas can temporarily suspend access; check the
   [current limits](https://neon.com/faqs/free-plan-limits-and-quotas).
 - Manual deletion remains available and deletes the selected record.
+- **Keep Current Week** deletes the signed-in user's entries outside the current
+  Monday-to-Sunday week, using Sydney local time.
 - Logins are held in the Streamlit session and may require signing in again
   after a reload or disconnect. There is no password recovery or login rate
   limiting; do not expose this app publicly without additional authentication

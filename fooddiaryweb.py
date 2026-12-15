@@ -1,7 +1,7 @@
 import logging
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -38,6 +38,10 @@ st.markdown("""
     .stFormSubmitButton > button {
         width:100%;
     }
+}
+
+.st-key-keep_current_week button {
+    color:#d32f2f;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -180,6 +184,7 @@ def main():
     rows = db.get_entries(database_url, user_id)
     df = pd.DataFrame(rows, columns=["id", "entry_datetime", "meal", "food", "calories"])
     sydney_now = datetime.now(SYDNEY_TIMEZONE).replace(microsecond=0)
+    week_start_date = sydney_now.date() - timedelta(days=sydney_now.weekday())
     st.caption("All dates and times use Sydney, Australia time.")
     st.subheader("📋 Existing Records")
     st.dataframe(df, use_container_width=True)
@@ -232,6 +237,11 @@ def main():
         add_btn = st.form_submit_button("➕ Add")
         update_btn = st.form_submit_button("✏️ Update")
         delete_btn = st.form_submit_button("❌ Delete")
+        keep_current_week_btn = st.form_submit_button(
+            "Keep Current Week",
+            key="keep_current_week",
+            help=f"Current week: {week_start_date.isoformat()} to {(week_start_date + timedelta(days=6)).isoformat()} (Sydney time).",
+        )
 
     if st.session_state.get("calorie_message"):
         st.warning(st.session_state.calorie_message)
@@ -253,6 +263,22 @@ def main():
         else:
             st.session_state.food_form_selection = None
             st.rerun()
+    if keep_current_week_btn:
+        week_start = datetime.combine(week_start_date, datetime.min.time())
+        next_week_start = week_start + timedelta(days=7)
+        deleted_count = db.delete_entries_outside_week(
+            database_url,
+            user_id,
+            week_start,
+            next_week_start,
+        )
+        st.session_state.food_form_selection = None
+        st.session_state.keep_week_deleted_count = deleted_count
+        st.rerun()
+    if "keep_week_deleted_count" in st.session_state:
+        st.success(
+            f"Deleted {st.session_state.pop('keep_week_deleted_count')} records outside this week."
+        )
 
 
 try:
